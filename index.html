@@ -63,9 +63,6 @@ const MODEL = "gemini-3.5-live-translate-preview";
 const $ = id => document.getElementById(id);
 let ws, micCtx, micStream, processor, playCtx, playTime = 0, running = false;
 
-const API_KEY = "AQ.Ab8RN6Lv5EOrC7PJMtn5mou3RYXqB7GVGTaBHDkLLWYLNJiDYw";
-$("key").value = API_KEY;
-$("key").parentElement.style.display = "none";
 
 $("btn").onclick = () => running ? stop() : start();
 
