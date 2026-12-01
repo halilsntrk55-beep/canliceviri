@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Canlı Çeviri</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1b1f24; --muted:#6b7280; --accent:#2563eb; --border:#e3e6ea; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#111418; --card:#1a1e24; --text:#e8eaed; --muted:#9aa1ab; --accent:#4f8cff; --border:#2a2f37; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:system-ui,-apple-system,"Segoe UI",sans-serif; }
+  main { max-width:720px; margin:0 auto; padding:24px 16px; }
+  h1 { font-size:1.4rem; margin:0 0 16px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; }
+  input, select, button { font:inherit; padding:10px 12px; border-radius:8px; border:1px solid var(--border); background:var(--card); color:var(--text); }
+  input { flex:1; min-width:200px; }
+  button { background:var(--accent); color:#fff; border:none; cursor:pointer; min-width:120px; }
+  button.stop { background:#dc2626; }
+  #status { color:var(--muted); font-size:.9rem; margin-bottom:12px; }
+  .box { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:12px; margin-bottom:12px; }
+  .box h2 { font-size:.8rem; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin:0 0 6px; }
+  .box div { min-height:80px; max-height:30vh; overflow-y:auto; white-space:pre-wrap; line-height:1.5; }
+  label { display:flex; align-items:center; gap:6px; font-size:.9rem; color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>🎙️ Canlı Çeviri</h1>
+
+  <div class="row">
+    <input id="key" type="password" placeholder="Gemini API anahtarı (aistudio.google.com/apikey)">
+  </div>
+
+  <div class="row">
+    <select id="lang">
+      <option value="en">İngilizce</option>
+      <option value="tr">Türkçe</option>
+      <option value="de">Almanca</option>
+      <option value="fr">Fransızca</option>
+      <option value="es">İspanyolca</option>
+      <option value="it">İtalyanca</option>
+      <option value="ru">Rusça</option>
+      <option value="ar">Arapça</option>
+      <option value="ja">Japonca</option>
+      <option value="ko">Korece</option>
+      <option value="zh">Çince</option>
+      <option value="pl">Lehçe</option>
+    </select>
+    <label><input id="speak" type="checkbox" checked style="min-width:0;flex:none"> Sesli oku</label>
+    <button id="btn">Başlat</button>
+  </div>
+
+  <div id="status">Hazır. Yankıyı önlemek için kulaklık kullan.</div>
+
+  <div class="box"><h2>Duyulan</h2><div id="inText"></div></div>
+  <div class="box"><h2>Çeviri</h2><div id="outText"></div></div>
+</main>
+
+<script>
+const MODEL = "gemini-3.5-live-translate-preview";
+const $ = id => document.getElementById(id);
+let ws, micCtx, micStream, processor, playCtx, playTime = 0, running = false;
+
+try { $("key").value = localStorage.getItem("gemini_key") || ""; } catch (e) {}
+
+$("btn").onclick = () => running ? stop() : start();
+
+function setStatus(t) { $("status").textContent = t; }
+
+function toBase64(buf) {
+  const bytes = new Uint8Array(buf);
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000)
+    s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+function playPCM(b64) {
+  if (!$("speak").checked) return;
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const pcm = new Int16Array(bytes.buffer);
+  const buf = playCtx.createBuffer(1, pcm.length, 24000);
+  const ch = buf.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+  const src = playCtx.createBufferSource();
+  src.buffer = buf;
+  src.connect(playCtx.destination);
+  playTime = Math.max(playTime, playCtx.currentTime);
+  src.start(playTime);
+  playTime += buf.duration;
+}
+
+function append(id, text) {
+  const el = $(id);
+  el.textContent += text;
+  el.scrollTop = el.scrollHeight;
+}
+
+async function start() {
+  const key = $("key").value.trim();
+  if (!key) { setStatus("Önce API anahtarını gir."); return; }
+  try { localStorage.setItem("gemini_key", key); } catch (e) {}
+
+  running = true;
+  $("btn").textContent = "Durdur";
+  $("btn").classList.add("stop");
+  $("inText").textContent = "";
+  $("outText").textContent = "";
+  setStatus("Bağlanılıyor…");
+
+  playCtx = new AudioContext({ sampleRate: 24000 });
+  playTime = 0;
+
+  ws = new WebSocket("wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=" + encodeURIComponent(key));
+
+  ws.onopen = () => {
+    ws.send(JSON.stringify({
+      setup: {
+        model: "models/" + MODEL,
+        generationConfig: {
+          responseModalities: ["AUDIO"],
+          inputAudioTranscription: {},
+          outputAudioTranscription: {},
+          translationConfig: { targetLanguageCode: $("lang").value, echoTargetLanguage: false }
+        }
+      }
+    }));
+  };
+
+  ws.onmessage = async (ev) => {
+    const data = typeof ev.data === "string" ? ev.data : await ev.data.text();
+    const msg = JSON.parse(data);
+    if (msg.setupComplete) { setStatus("Dinleniyor… konuşabilirsin."); startMic(); return; }
+    const c = msg.serverContent;
+    if (!c) return;
+    if (c.inputTranscription?.text) append("inText", c.inputTranscription.text);
+    if (c.outputTranscription?.text) append("outText", c.outputTranscription.text);
+    for (const p of c.modelTurn?.parts || []) if (p.inlineData?.data) playPCM(p.inlineData.data);
+  };
+
+  ws.onerror = () => setStatus("Bağlantı hatası. API anahtarını kontrol et.");
+  ws.onclose = (e) => { if (running) { setStatus("Bağlantı kapandı" + (e.reason ? ": " + e.reason : ".")); stop(true); } };
+}
+
+async function startMic() {
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }
+    });
+  } catch (e) { setStatus("Mikrofon izni verilmedi."); stop(); return; }
+
+  micCtx = new AudioContext({ sampleRate: 16000 });
+  const src = micCtx.createMediaStreamSource(micStream);
+  processor = micCtx.createScriptProcessor(2048, 1, 1); // ~128 ms
+  processor.onaudioprocess = (e) => {
+    if (!ws || ws.readyState !== 1) return;
+    const f = e.inputBuffer.getChannelData(0);
+    const pcm = new Int16Array(f.length);
+    for (let i = 0; i < f.length; i++) {
+      const s = Math.max(-1, Math.min(1, f[i]));
+      pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+    }
+    ws.send(JSON.stringify({
+      realtimeInput: { audio: { data: toBase64(pcm.buffer), mimeType: "audio/pcm;rate=16000" } }
+    }));
+  };
+  src.connect(processor);
+  processor.connect(micCtx.destination);
+}
+
+function stop(keepStatus) {
+  running = false;
+  $("btn").textContent = "Başlat";
+  $("btn").classList.remove("stop");
+  try { processor && processor.disconnect(); } catch (e) {}
+  try { micStream && micStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+  try { micCtx && micCtx.close(); } catch (e) {}
+  try { playCtx && playCtx.close(); } catch (e) {}
+  try { ws && ws.close(); } catch (e) {}
+  if (!keepStatus) setStatus("Durduruldu.");
+}
+</script>
+</body>
+</html>
