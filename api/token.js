@@ -29,10 +29,11 @@ module.exports = async function handler(req, res) {
     }
   }
 
-  const apiKey = process.env.GEMINI_API_KEY;
+  // Accept the freshly added key name as well as the original documented name.
+  const apiKey = process.env.GEMINI_API_KEY2 || process.env.GEMINI_API_KEY;
   const appPassword = process.env.APP_PASSWORD;
   if (!apiKey || !appPassword) {
-    return reply(res, 503, { error: "Vercel'de GEMINI_API_KEY ve APP_PASSWORD tanımlanmalı." });
+    return reply(res, 503, { error: "Vercel'de Gemini API anahtarı ve APP_PASSWORD tanımlanmalı." });
   }
 
   const password = typeof req.body?.password === "string" ? req.body.password : "";
