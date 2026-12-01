@@ -63,7 +63,9 @@ const MODEL = "gemini-3.5-live-translate-preview";
 const $ = id => document.getElementById(id);
 let ws, micCtx, micStream, processor, playCtx, playTime = 0, running = false;
 
-try { $("key").value = localStorage.getItem("gemini_key") || ""; } catch (e) {}
+const API_KEY = "AQ.Ab8RN6Lv5EOrC7PJMtn5mou3RYXqB7GVGTaBHDkLLWYLNJiDYw";
+$("key").value = API_KEY;
+$("key").parentElement.style.display = "none";
 
 $("btn").onclick = () => running ? stop() : start();
 
@@ -103,7 +105,6 @@ function append(id, text) {
 async function start() {
   const key = $("key").value.trim();
   if (!key) { setStatus("Önce API anahtarını gir."); return; }
-  try { localStorage.setItem("gemini_key", key); } catch (e) {}
 
   running = true;
   $("btn").textContent = "Durdur";
@@ -123,10 +124,10 @@ async function start() {
         model: "models/" + MODEL,
         generationConfig: {
           responseModalities: ["AUDIO"],
-          inputAudioTranscription: {},
-          outputAudioTranscription: {},
           translationConfig: { targetLanguageCode: $("lang").value, echoTargetLanguage: false }
-        }
+        },
+        inputAudioTranscription: {},
+        outputAudioTranscription: {}
       }
     }));
   };
