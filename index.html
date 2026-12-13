@@ -48,7 +48,7 @@
 <body>
 <main>
   <h1>🎙️ Canlı Çeviri</h1>
-  <p class="intro">İki dil arasında çift yönlü konuşma çevirisi. Hangi dil konuşulursa, diğer dile çevrilir.</p>
+  <p class="intro">İki dil arasında çift yönlü konuşma çevirisi. Başlat’a basıp bir cümle söyleyin; cümle bitince çeviri tamamlanır. Sonraki cümle için yeniden basın.</p>
 
   <section class="panel">
     <div class="language-grid">
@@ -94,6 +94,11 @@ const MODEL = "gemini-3.5-live-translate-preview";
 const $ = id => document.getElementById(id);
 const LANGUAGE_NAMES = {tr:"Türkçe",en:"İngilizce",de:"Almanca",fr:"Fransızca",es:"İspanyolca",it:"İtalyanca",ru:"Rusça",ar:"Arapça",ja:"Japonca",ko:"Korece",zh:"Çince",pl:"Lehçe"};
 let sockets = [], micCtx, micStream, processor, micSilentGain, playCtx, playTime = 0, playQueueStarted = false, running = false;
+let micListening = false, speechDetected = false, silenceDurationMs = 0;
+let laneTurnComplete = [false, false], responseTimer = null, playbackFinishTimer = null, finishScheduled = false;
+const SPEECH_RMS_THRESHOLD = 0.01;
+const END_OF_SENTENCE_SILENCE_MS = 1200;
+const RESPONSE_TIMEOUT_MS = 20000;
 
 $("btn").onclick = () => running ? stop() : start();
 $("langA").onchange = updateDirectionLabels;
@@ -206,6 +211,11 @@ function connectLane(token, targetLanguage, index) {
         if (isAToB && content.inputTranscription?.text) appendText("inText", content.inputTranscription.text);
         if (content.outputTranscription?.text) appendText(output, content.outputTranscription.text);
         for (const part of content.modelTurn?.parts || []) if (part.inlineData?.data) playPCM(part.inlineData.data);
+        if (content.turnComplete) {
+          laneTurnComplete[index] = true;
+          $(laneStatus).textContent = "Çeviri tamamlandı";
+          if (!micListening && laneTurnComplete.every(Boolean)) finishUtterance();
+        }
       } catch (error) {
         if (!ready) { clearTimeout(timeout); reject(error); }
         else if (running) { $(laneStatus).textContent = "Hata"; setStatus(error.message); stop(true); }
@@ -233,8 +243,16 @@ async function start() {
   if (languageA === languageB) { setStatus("Çift yönlü çeviri için iki farklı dil seç."); return; }
 
   running = true;
+  micListening = false;
+  speechDetected = false;
+  silenceDurationMs = 0;
+  laneTurnComplete = [false, false];
+  finishScheduled = false;
+  clearTimeout(responseTimer);
+  clearTimeout(playbackFinishTimer);
   sockets = [];
   $("btn").textContent = "Durdur";
+  $("btn").disabled = false;
   $("btn").classList.add("stop");
   $("langA").disabled = $("langB").disabled = true;
   clearText("inText", "Konuşma başladığında metin burada görünecek.");
@@ -283,8 +301,20 @@ async function startMic() {
   const source = micCtx.createMediaStreamSource(micStream);
   processor = micCtx.createScriptProcessor(2048, 1, 1);
   processor.onaudioprocess = event => {
-    if (!running) return;
+    if (!running || !micListening) return;
     const samples = event.inputBuffer.getChannelData(0);
+    let energy = 0;
+    for (let i = 0; i < samples.length; i++) energy += samples[i] * samples[i];
+    const rms = Math.sqrt(energy / samples.length);
+    const frameDurationMs = samples.length / micCtx.sampleRate * 1000;
+    if (rms >= SPEECH_RMS_THRESHOLD) {
+      speechDetected = true;
+      silenceDurationMs = 0;
+    } else if (speechDetected) {
+      silenceDurationMs += frameDurationMs;
+    }
+    if (!speechDetected) return;
+
     const pcm = new Int16Array(samples.length);
     for (let i = 0; i < samples.length; i++) {
       const sample = Math.max(-1, Math.min(1, samples[i]));
@@ -292,24 +322,72 @@ async function startMic() {
     }
     const frame = JSON.stringify({ realtimeInput: { audio: { data: toBase64(pcm.buffer), mimeType: "audio/pcm;rate=16000" } } });
     for (const socket of sockets) if (socket?.readyState === WebSocket.OPEN) socket.send(frame);
+    if (silenceDurationMs >= END_OF_SENTENCE_SILENCE_MS) endUtterance();
   };
   source.connect(processor);
   micSilentGain = micCtx.createGain();
   micSilentGain.gain.value = 0;
   processor.connect(micSilentGain);
   micSilentGain.connect(micCtx.destination);
+  micListening = true;
+  speechDetected = false;
+  silenceDurationMs = 0;
   setStatus("İki yön de dinliyor. Konuşabilirsiniz.");
 }
 
-function stop(keepStatus = false) {
-  running = false;
-  $("btn").textContent = "Konuşmayı başlat";
-  $("btn").classList.remove("stop");
-  $("langA").disabled = $("langB").disabled = false;
+function releaseMicrophone() {
+  try { if (processor) processor.onaudioprocess = null; } catch {}
   try { processor?.disconnect(); } catch {}
   try { micSilentGain?.disconnect(); } catch {}
   try { micStream?.getTracks().forEach(track => track.stop()); } catch {}
   try { micCtx?.close(); } catch {}
+  processor = null;
+  micSilentGain = null;
+  micStream = null;
+  micCtx = null;
+}
+
+function endUtterance() {
+  if (!running || !micListening || !speechDetected) return;
+  micListening = false;
+  $("btn").textContent = "Çeviri bekleniyor…";
+  $("btn").disabled = true;
+  setStatus("Cümle tamamlandı. Çeviri hazırlanıyor…");
+  const endFrame = JSON.stringify({ realtimeInput: { audioStreamEnd: true } });
+  for (const socket of sockets) if (socket?.readyState === WebSocket.OPEN) socket.send(endFrame);
+  releaseMicrophone();
+  responseTimer = setTimeout(() => finishUtterance(true), RESPONSE_TIMEOUT_MS);
+  if (laneTurnComplete.every(Boolean)) finishUtterance();
+}
+
+function finishUtterance(force = false) {
+  if (!running || micListening || finishScheduled) return;
+  if (!force && !laneTurnComplete.every(Boolean)) return;
+  finishScheduled = true;
+  clearTimeout(responseTimer);
+  const remainingMs = playCtx && playQueueStarted
+    ? Math.max(0, playTime - playCtx.currentTime) * 1000
+    : 0;
+  playbackFinishTimer = setTimeout(() => {
+    if (!running) return;
+    if (!laneTurnComplete[0]) $("statusAToB").textContent = "Yanıt süresi doldu";
+    if (!laneTurnComplete[1]) $("statusBToA").textContent = "Yanıt süresi doldu";
+    stop(true);
+    $("btn").textContent = "Yeni çeviri için bas";
+    $("status").textContent = "Çeviri tamamlandı. Yeni çeviri için butona basın.";
+  }, remainingMs + 80);
+}
+
+function stop(keepStatus = false) {
+  running = false;
+  micListening = false;
+  clearTimeout(responseTimer);
+  clearTimeout(playbackFinishTimer);
+  $("btn").textContent = "Konuşmayı başlat";
+  $("btn").disabled = false;
+  $("btn").classList.remove("stop");
+  $("langA").disabled = $("langB").disabled = false;
+  releaseMicrophone();
   try { playCtx?.close(); } catch {}
   for (const socket of sockets) try { socket?.close(); } catch {}
   sockets = [];
