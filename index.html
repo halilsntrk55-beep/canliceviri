@@ -318,8 +318,8 @@ function releaseMicrophone() {
 function endUtterance() {
   if (!running || !micListening || !speechDetected) return;
   micListening = false;
-  $("btn").textContent = "Çeviri bekleniyor…";
-  $("btn").disabled = true;
+  $("btn").textContent = "İptal";
+  $("btn").disabled = false;
   setStatus("Cümle tamamlandı. Çeviri hazırlanıyor…");
   const endFrame = JSON.stringify({ realtimeInput: { audioStreamEnd: true } });
   if (socket?.readyState === WebSocket.OPEN) socket.send(endFrame);
@@ -338,10 +338,13 @@ function finishUtterance(force = false) {
     : 0;
   playbackFinishTimer = setTimeout(() => {
     if (!running) return;
-    if (!turnComplete) $("translationStatus").textContent = "Yanıt süresi doldu";
+    const responseTimedOut = !turnComplete;
+    if (responseTimedOut) $("translationStatus").textContent = "Yanıt süresi doldu";
     stop(true);
-    $("btn").textContent = "Yeni çeviri için bas";
-    $("status").textContent = "Çeviri tamamlandı. Yeni çeviri için butona basın.";
+    $("btn").textContent = responseTimedOut ? "Tekrar dene" : "Yeni çeviri için bas";
+    $("status").textContent = responseTimedOut
+      ? "Gemini yanıtı zamanında tamamlamadı. Yeniden deneyebilirsiniz."
+      : "Çeviri tamamlandı. Yeni çeviri için butona basın.";
   }, remainingMs + 80);
 }
 
