@@ -88,6 +88,8 @@ let turnComplete = false, responseTimer = null, playbackFinishTimer = null, fini
 const SPEECH_RMS_THRESHOLD = 0.01;
 const END_OF_SENTENCE_SILENCE_MS = 1200;
 const RESPONSE_TIMEOUT_MS = 20000;
+const INITIAL_AUDIO_BUFFER_SECONDS = 0.25;
+const AUDIO_UNDERRUN_LEAD_SECONDS = 0.01;
 
 $("btn").onclick = () => running ? stop() : start();
 $("targetLanguage").onchange = updateTargetLabel;
@@ -122,7 +124,9 @@ function playPCM(b64) {
   const source = playCtx.createBufferSource();
   source.buffer = buffer;
   source.connect(playCtx.destination);
-  const safetyLead = playQueueStarted ? 0.025 : 0.12;
+  // Keep a short jitter buffer before playback; if streaming falls behind,
+  // leave only a tiny recovery lead so we do not add a pause for every chunk.
+  const safetyLead = playQueueStarted ? AUDIO_UNDERRUN_LEAD_SECONDS : INITIAL_AUDIO_BUFFER_SECONDS;
   playTime = Math.max(playTime, playCtx.currentTime + safetyLead);
   source.start(playTime);
   playTime += buffer.duration;
